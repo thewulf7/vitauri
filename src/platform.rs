@@ -2,6 +2,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::render::{Canvas, DrawCommand};
+#[cfg(target_os = "vita")]
+use font8x8::{BASIC_FONTS, UnicodeFonts};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InputState {
@@ -186,45 +188,60 @@ impl VitaPlatform {
         }
     }
 
-    fn draw_text_placeholder(
+    fn draw_text(
         &mut self,
         origin: (f32, f32),
         content: &str,
         color: u32,
         size: crate::render::FontSize,
     ) {
-        let char_width = match size {
-            crate::render::FontSize::Caption => 6.0,
-            crate::render::FontSize::Body => 8.0,
-            crate::render::FontSize::Title => 11.0,
-        };
-        let char_height = match size {
-            crate::render::FontSize::Caption => 9.0,
-            crate::render::FontSize::Body => 12.0,
-            crate::render::FontSize::Title => 18.0,
+        let scale = match size {
+            crate::render::FontSize::Caption => 1_usize,
+            crate::render::FontSize::Body => 2_usize,
+            crate::render::FontSize::Title => 3_usize,
         };
 
-        let mut cursor_x = origin.0;
-        let baseline_y = (origin.1 - char_height).max(0.0);
-        for glyph in content.chars() {
-            if glyph == ' ' {
-                cursor_x += char_width;
-                continue;
+        let glyph_width = 8 * scale;
+        let glyph_height = 8 * scale;
+        let advance = glyph_width + scale;
+        let mut cursor_x = origin.0.max(0.0).round() as usize;
+        let top_y = (origin.1 - glyph_height as f32).max(0.0).round() as usize;
+
+        for ch in content.chars() {
+            let bitmap = BASIC_FONTS.get(ch).or_else(|| BASIC_FONTS.get('?'));
+            if let Some(bitmap) = bitmap {
+                self.draw_glyph(cursor_x, top_y, &bitmap, color, scale);
             }
 
-            let intensity = ((glyph as u32) & 0x7) as f32 / 10.0;
-            let width = (char_width - 2.0).max(2.0);
-            self.draw_rect(
-                crate::render::LayoutBox {
-                    x: cursor_x,
-                    y: baseline_y,
-                    width,
-                    height: char_height,
-                },
-                modulate_color(color, 0.75 + intensity),
-            );
+            cursor_x = cursor_x.saturating_add(advance);
+        }
+    }
 
-            cursor_x += char_width;
+    fn draw_glyph(&mut self, x: usize, y: usize, bitmap: &[u8; 8], color: u32, scale: usize) {
+        let framebuffer = self.framebuffer_slice_mut(self.draw_index);
+
+        for (row_index, row_bits) in bitmap.iter().copied().enumerate() {
+            for column_index in 0..8_usize {
+                if (row_bits >> column_index) & 1 == 0 {
+                    continue;
+                }
+
+                let pixel_x = x + (column_index * scale);
+                let pixel_y = y + (row_index * scale);
+
+                if pixel_x >= Self::WIDTH || pixel_y >= Self::HEIGHT {
+                    continue;
+                }
+
+                let max_x = (pixel_x + scale).min(Self::WIDTH);
+                let max_y = (pixel_y + scale).min(Self::HEIGHT);
+                for draw_y in pixel_y..max_y {
+                    let row_start = draw_y * Self::PITCH;
+                    for draw_x in pixel_x..max_x {
+                        framebuffer[row_start + draw_x] = color;
+                    }
+                }
+            }
         }
     }
 }
@@ -237,7 +254,7 @@ impl Platform for VitaPlatform {
 
     fn next_frame(&mut self) -> InputState {
         unsafe {
-            sceDisplayWaitVblankStart();
+            sceDisplayWaitSetFrameBufCB();
 
             let mut pad = SceCtrlData::default();
             sceCtrlPeekBufferPositive(0, &mut pad, 1);
@@ -266,13 +283,12 @@ impl Platform for VitaPlatform {
                     content,
                     color,
                     size,
-                } => self.draw_text_placeholder(*origin, content, rgba_to_abgr(*color), *size),
+                } => self.draw_text(*origin, content, rgba_to_abgr(*color), *size),
             }
         }
 
         unsafe {
             self.frame.base = self.framebuffers[self.draw_index].cast::<std::ffi::c_void>();
-            sceDisplayWaitVblankStart();
             sceDisplaySetFrameBuf(&self.frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
         }
 
@@ -285,6 +301,7 @@ impl Platform for VitaPlatform {
 impl Drop for VitaPlatform {
     fn drop(&mut self) {
         unsafe {
+            let _ = sceDisplaySetFrameBuf(std::ptr::null(), SCE_DISPLAY_SETBUF_IMMEDIATE);
             for uid in self.framebuffer_uids {
                 let _ = sceKernelFreeMemBlock(uid);
             }
@@ -328,15 +345,6 @@ fn rgba_to_abgr(color: crate::render::Color) -> u32 {
 }
 
 #[cfg(target_os = "vita")]
-fn modulate_color(color: u32, factor: f32) -> u32 {
-    let alpha = color & 0xFF00_0000;
-    let blue = (((color >> 16) & 0xFF) as f32 * factor).min(255.0) as u32;
-    let green = (((color >> 8) & 0xFF) as f32 * factor).min(255.0) as u32;
-    let red = ((color & 0xFF) as f32 * factor).min(255.0) as u32;
-    alpha | (blue << 16) | (green << 8) | red
-}
-
-#[cfg(target_os = "vita")]
 #[repr(C)]
 struct SceDisplayFrameBuf {
     size: usize,
@@ -365,6 +373,8 @@ const SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW: u32 = 0x0940_8060;
 #[cfg(target_os = "vita")]
 const SCE_DISPLAY_PIXELFORMAT_A8B8G8R8: u32 = 0;
 #[cfg(target_os = "vita")]
+const SCE_DISPLAY_SETBUF_IMMEDIATE: i32 = 0;
+#[cfg(target_os = "vita")]
 const SCE_DISPLAY_SETBUF_NEXTFRAME: i32 = 1;
 #[cfg(target_os = "vita")]
 const SCE_CTRL_MODE_ANALOG: i32 = 1;
@@ -388,7 +398,7 @@ unsafe extern "C" {
 #[link(name = "SceDisplay_stub")]
 unsafe extern "C" {
     fn sceDisplaySetFrameBuf(frame: *const SceDisplayFrameBuf, sync: i32) -> i32;
-    fn sceDisplayWaitVblankStart() -> i32;
+    fn sceDisplayWaitSetFrameBufCB() -> i32;
 }
 
 #[cfg(target_os = "vita")]
