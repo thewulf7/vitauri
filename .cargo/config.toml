@@ -1,0 +1,5 @@
+[alias]
+vita-vpk = "vita build vpk -- --release"
+
+[build]
+target-dir = "target"

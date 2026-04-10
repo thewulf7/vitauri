@@ -1,0 +1,23 @@
+[package]
+name = "vitauri"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal Tauri-inspired React-style native UI shell for PlayStation Vita"
+license = "MIT"
+readme = "README.md"
+
+[package.metadata.vita]
+title_id = "VITAURI01"
+title_name = "Vitauri"
+assets = "static"
+build_std = "std,panic_unwind"
+vita_make_fself_flags = ["-s"]
+vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12"]
+
+[package.metadata.vita.profile.dev]
+strip_symbols = true
+
+[package.metadata.vita.profile.release]
+strip_symbols = true
+
+[dependencies]
