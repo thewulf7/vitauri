@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::frontend::FrontendBundle;
 use crate::frontend::{Node, NodeKind};
-use crate::platform::{HostPlatform, Platform};
+use crate::platform::default_platform;
 use crate::render::{LayoutBox, compose_draw_list};
 
 pub type CommandHandler = fn(&str) -> String;
@@ -60,7 +60,7 @@ impl App {
             entrypoint.bytes.len()
         );
 
-        let mut platform = HostPlatform::new();
+        let mut platform = default_platform();
         let (width, height) = platform.viewport();
         let frame_limit = default_frame_limit();
         let mut rendered_frames = 0_u64;

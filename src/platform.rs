@@ -18,6 +18,18 @@ pub trait Platform {
     fn present(&mut self, commands: &[DrawCommand]);
 }
 
+pub fn default_platform() -> Box<dyn Platform> {
+    #[cfg(target_os = "vita")]
+    {
+        Box::new(VitaPlatform::new())
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    {
+        Box::new(HostPlatform::new())
+    }
+}
+
 pub struct HostPlatform {
     frame_budget: Duration,
     last_frame: Instant,
@@ -85,4 +97,287 @@ impl Canvas for HostPlatform {
     fn render(&mut self, commands: &[DrawCommand]) {
         self.present(commands);
     }
+}
+
+#[cfg(target_os = "vita")]
+pub struct VitaPlatform {
+    framebuffer: *mut u32,
+    framebuffer_uid: i32,
+    frame: SceDisplayFrameBuf,
+    previous_buttons: u32,
+}
+
+#[cfg(target_os = "vita")]
+impl VitaPlatform {
+    const WIDTH: usize = 960;
+    const HEIGHT: usize = 544;
+    const PITCH: usize = 960;
+    const FRAMEBUFFER_SIZE: usize = 2 * 1024 * 1024;
+
+    pub fn new() -> Self {
+        unsafe {
+            sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+
+            let framebuffer_uid = sceKernelAllocMemBlock(
+                c"vitauri-display".as_ptr(),
+                SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                Self::FRAMEBUFFER_SIZE,
+                std::ptr::null_mut(),
+            );
+
+            assert!(
+                framebuffer_uid >= 0,
+                "failed to allocate Vita framebuffer: {framebuffer_uid}"
+            );
+
+            let mut framebuffer = std::ptr::null_mut();
+            let base_result = sceKernelGetMemBlockBase(framebuffer_uid, &mut framebuffer);
+            assert!(
+                base_result >= 0,
+                "failed to map Vita framebuffer: {base_result}"
+            );
+
+            let frame = SceDisplayFrameBuf {
+                size: std::mem::size_of::<SceDisplayFrameBuf>(),
+                base: framebuffer,
+                pitch: Self::PITCH as u32,
+                pixelformat: SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
+                width: Self::WIDTH as u32,
+                height: Self::HEIGHT as u32,
+            };
+
+            let set_result = sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
+            assert!(
+                set_result >= 0,
+                "failed to set Vita framebuffer: {set_result}"
+            );
+
+            let mut platform = Self {
+                framebuffer: framebuffer.cast::<u32>(),
+                framebuffer_uid,
+                frame,
+                previous_buttons: 0,
+            };
+            platform.clear(0xFF141018);
+            platform
+        }
+    }
+
+    fn clear(&mut self, color: u32) {
+        for pixel in self.framebuffer_slice_mut().iter_mut() {
+            *pixel = color;
+        }
+    }
+
+    fn framebuffer_slice_mut(&mut self) -> &mut [u32] {
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                self.framebuffer,
+                Self::PITCH * Self::HEIGHT,
+            )
+        }
+    }
+
+    fn draw_rect(&mut self, rect: crate::render::LayoutBox, color: u32) {
+        let min_x = rect.x.max(0.0).floor() as usize;
+        let min_y = rect.y.max(0.0).floor() as usize;
+        let max_x = (rect.x + rect.width).min(Self::WIDTH as f32).ceil() as usize;
+        let max_y = (rect.y + rect.height).min(Self::HEIGHT as f32).ceil() as usize;
+
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
+
+        let framebuffer = self.framebuffer_slice_mut();
+        for y in min_y..max_y {
+            let row_start = y * Self::PITCH;
+            for x in min_x..max_x {
+                framebuffer[row_start + x] = color;
+            }
+        }
+    }
+
+    fn draw_text_placeholder(
+        &mut self,
+        origin: (f32, f32),
+        content: &str,
+        color: u32,
+        size: crate::render::FontSize,
+    ) {
+        let char_width = match size {
+            crate::render::FontSize::Caption => 6.0,
+            crate::render::FontSize::Body => 8.0,
+            crate::render::FontSize::Title => 11.0,
+        };
+        let char_height = match size {
+            crate::render::FontSize::Caption => 9.0,
+            crate::render::FontSize::Body => 12.0,
+            crate::render::FontSize::Title => 18.0,
+        };
+
+        let mut cursor_x = origin.0;
+        let baseline_y = (origin.1 - char_height).max(0.0);
+        for glyph in content.chars() {
+            if glyph == ' ' {
+                cursor_x += char_width;
+                continue;
+            }
+
+            let intensity = ((glyph as u32) & 0x7) as f32 / 10.0;
+            let width = (char_width - 2.0).max(2.0);
+            self.draw_rect(
+                crate::render::LayoutBox {
+                    x: cursor_x,
+                    y: baseline_y,
+                    width,
+                    height: char_height,
+                },
+                modulate_color(color, 0.75 + intensity),
+            );
+
+            cursor_x += char_width;
+        }
+    }
+}
+
+#[cfg(target_os = "vita")]
+impl Platform for VitaPlatform {
+    fn viewport(&self) -> (f32, f32) {
+        (Self::WIDTH as f32, Self::HEIGHT as f32)
+    }
+
+    fn next_frame(&mut self) -> InputState {
+        unsafe {
+            sceDisplayWaitVblankStart();
+
+            let mut pad = SceCtrlData::default();
+            sceCtrlPeekBufferPositive(0, &mut pad, 1);
+
+            let buttons = pad.buttons;
+            let pressed = buttons & !self.previous_buttons;
+            self.previous_buttons = buttons;
+
+            InputState {
+                cross_pressed: (pressed & SCE_CTRL_CROSS) != 0,
+                circle_pressed: (pressed & SCE_CTRL_CIRCLE) != 0,
+                up_pressed: (pressed & SCE_CTRL_UP) != 0,
+                down_pressed: (pressed & SCE_CTRL_DOWN) != 0,
+                touch_active: false,
+            }
+        }
+    }
+
+    fn present(&mut self, commands: &[DrawCommand]) {
+        for command in commands {
+            match command {
+                DrawCommand::Clear(color) => self.clear(rgba_to_abgr(*color)),
+                DrawCommand::FillRect { rect, color } => self.draw_rect(*rect, rgba_to_abgr(*color)),
+                DrawCommand::Text {
+                    origin,
+                    content,
+                    color,
+                    size,
+                } => self.draw_text_placeholder(*origin, content, rgba_to_abgr(*color), *size),
+            }
+        }
+
+        unsafe {
+            sceDisplaySetFrameBuf(&self.frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
+        }
+    }
+}
+
+#[cfg(target_os = "vita")]
+impl Drop for VitaPlatform {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = sceKernelFreeMemBlock(self.framebuffer_uid);
+        }
+    }
+}
+
+#[cfg(target_os = "vita")]
+fn rgba_to_abgr(color: crate::render::Color) -> u32 {
+    let alpha = (color.a.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let red = (color.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let green = (color.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let blue = (color.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (alpha << 24) | (blue << 16) | (green << 8) | red
+}
+
+#[cfg(target_os = "vita")]
+fn modulate_color(color: u32, factor: f32) -> u32 {
+    let alpha = color & 0xFF00_0000;
+    let blue = (((color >> 16) & 0xFF) as f32 * factor).min(255.0) as u32;
+    let green = (((color >> 8) & 0xFF) as f32 * factor).min(255.0) as u32;
+    let red = ((color & 0xFF) as f32 * factor).min(255.0) as u32;
+    alpha | (blue << 16) | (green << 8) | red
+}
+
+#[cfg(target_os = "vita")]
+#[repr(C)]
+struct SceDisplayFrameBuf {
+    size: usize,
+    base: *mut std::ffi::c_void,
+    pitch: u32,
+    pixelformat: u32,
+    width: u32,
+    height: u32,
+}
+
+#[cfg(target_os = "vita")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct SceCtrlData {
+    time_stamp: u64,
+    buttons: u32,
+    lx: u8,
+    ly: u8,
+    rx: u8,
+    ry: u8,
+    reserved: [u8; 16],
+}
+
+#[cfg(target_os = "vita")]
+const SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW: u32 = 0x0940_8060;
+#[cfg(target_os = "vita")]
+const SCE_DISPLAY_PIXELFORMAT_A8B8G8R8: u32 = 0;
+#[cfg(target_os = "vita")]
+const SCE_DISPLAY_SETBUF_NEXTFRAME: i32 = 1;
+#[cfg(target_os = "vita")]
+const SCE_CTRL_MODE_ANALOG: i32 = 1;
+#[cfg(target_os = "vita")]
+const SCE_CTRL_UP: u32 = 0x0000_0010;
+#[cfg(target_os = "vita")]
+const SCE_CTRL_DOWN: u32 = 0x0000_0040;
+#[cfg(target_os = "vita")]
+const SCE_CTRL_CIRCLE: u32 = 0x0000_2000;
+#[cfg(target_os = "vita")]
+const SCE_CTRL_CROSS: u32 = 0x0000_4000;
+
+#[cfg(target_os = "vita")]
+#[link(name = "SceCtrl_stub")]
+unsafe extern "C" {
+    fn sceCtrlSetSamplingMode(mode: i32) -> i32;
+    fn sceCtrlPeekBufferPositive(port: i32, pad_data: *mut SceCtrlData, count: i32) -> i32;
+}
+
+#[cfg(target_os = "vita")]
+#[link(name = "SceDisplay_stub")]
+unsafe extern "C" {
+    fn sceDisplaySetFrameBuf(frame: *const SceDisplayFrameBuf, sync: i32) -> i32;
+    fn sceDisplayWaitVblankStart() -> i32;
+}
+
+#[cfg(target_os = "vita")]
+#[link(name = "SceSysmem_stub")]
+unsafe extern "C" {
+    fn sceKernelAllocMemBlock(
+        name: *const std::ffi::c_char,
+        mem_type: u32,
+        size: usize,
+        opt: *mut std::ffi::c_void,
+    ) -> i32;
+    fn sceKernelGetMemBlockBase(uid: i32, base: *mut *mut std::ffi::c_void) -> i32;
+    fn sceKernelFreeMemBlock(uid: i32) -> i32;
 }
