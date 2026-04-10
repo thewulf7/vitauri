@@ -18,6 +18,14 @@ Vitauri is a minimal Tauri-inspired framework for shipping React-style UIs on ha
 
 ## Build locally
 
+Install dependencies first:
+
+```bash
+./scripts/install-deps.sh --host-only
+```
+
+The repo pins the Rust toolchain through `rust-toolchain.toml`, so `cargo` commands in this directory will use nightly automatically. Then run the app:
+
 ```bash
 cargo run
 ```
@@ -26,12 +34,29 @@ This host build prints frame summaries and exercises the IPC bridge on frame 2.
 
 ## Build for PS Vita
 
-1. Install VitaSDK and `cargo-vita`.
-2. Add the Vita target: `rustup target add armv7-sony-vita-newlibeabihf`.
-3. Export `VITASDK=/path/to/vitasdk`.
-4. Run `cargo vita build vpk -- --release` or `cargo vita-vpk`.
+1. Run `./scripts/install-deps.sh`.
+2. If `VITASDK` is unset, the script installs VitaSDK into `~/.local/vitasdk` and prints the `VITASDK` and `PATH` exports you should add to your shell profile.
+3. The repo pins `nightly` through `rust-toolchain.toml`, so you can build directly with `cargo vita build vpk -- --release` or `cargo vita-vpk`.
 
 The generated `.vpk` will land under the target directory for the Vita build profile.
+
+## Upload to Vita
+
+`cargo-vita` can use `vitacompanion` on the device for FTP uploads and command execution.
+
+1. Install `vitacompanion` on the Vita by copying `vitacompanion.suprx` to `ur0:/tai` and adding this to `ur0:/tai/config.txt`:
+
+```ini
+*main
+ur0:tai/vitacompanion.suprx
+```
+
+1. Reboot the Vita and make sure it is reachable on your network.
+1. Export `VITA_IP=your-vita-ip` on the host.
+1. Upload a release VPK with `cargo vita-upload`. This repo sends the file to `ux0:/data/`, which is a safer default than `ux0:/download/` because it exists on more devices.
+1. For a faster inner loop after the app is installed once, push a fresh `eboot.bin` and launch it with `cargo vita-update-run`.
+
+`vitacompanion` provides the FTP server on port `1337` and the command server on port `1338` that `cargo-vita` uses for these flows.
 
 ## Next steps
 

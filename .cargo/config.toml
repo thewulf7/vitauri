@@ -1,5 +1,7 @@
 [alias]
 vita-vpk = "vita build vpk -- --release"
+vita-upload = "vita build vpk --upload -d ux0:/data/ -- --release"
+vita-update-run = "vita build eboot --update --run -- --release"
 
 [build]
 target-dir = "target"
