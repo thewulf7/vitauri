@@ -172,6 +172,15 @@ ensure_nightly_toolchain() {
   rustup component add rust-src --toolchain nightly
 }
 
+ensure_frontend_toolchain() {
+  if ! have_cmd npm; then
+    die "Node.js/npm is required to compile the TSX frontend into native UI IR. Install Node.js and rerun this script."
+  fi
+
+  log "Installing frontend build dependencies"
+  npm ci --prefix frontend
+}
+
 ensure_cargo_vita() {
   if cargo vita --help >/dev/null 2>&1; then
     log "cargo-vita already installed"
@@ -247,6 +256,7 @@ log "Updating stable toolchain"
 rustup update stable
 
 ensure_nightly_toolchain
+ensure_frontend_toolchain
 
 if [[ "$MODE" == "host" ]]; then
   log "Host-only setup complete"

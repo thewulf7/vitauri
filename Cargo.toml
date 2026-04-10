@@ -5,6 +5,7 @@ edition = "2024"
 description = "Minimal Tauri-inspired React-style native UI shell for PlayStation Vita"
 license = "MIT"
 readme = "README.md"
+build = "build.rs"
 
 [package.metadata.vita]
 title_id = "VITAURI01"
@@ -21,3 +22,5 @@ strip_symbols = true
 strip_symbols = true
 
 [dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

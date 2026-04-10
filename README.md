@@ -4,17 +4,19 @@ Vitauri is a minimal Tauri-inspired framework for shipping React-style UIs on ha
 
 ## Current shape
 
-- `src/frontend.rs` defines a tiny React-like node tree and a demo bundle.
+- `static/frontend/app.tsx` is the frontend source of truth, authored in React-style TSX.
+- `frontend/compile.mjs` plus `build.rs` compile the TSX bundle into a generated native UI IR during Cargo builds.
+- `src/frontend.rs` loads that generated IR and turns it into the native node tree.
 - `src/render.rs` converts the declarative tree into immediate-mode canvas commands.
 - `src/runtime.rs` owns lifecycle, command registration, embedded assets, and frame pumping.
 - `src/platform.rs` provides a host fallback that simulates the Vita's 960x544 display at 60 FPS.
-- `static/frontend/` holds the authored TS/JS frontend payload that mirrors the Rust demo tree.
+- `static/frontend/` holds only the shipped frontend assets; `frontend/` holds the build toolchain.
 
 ## Why this layout
 
 - It follows the Rust-on-Vita guidance to target `armv7-sony-vita-newlibeabihf` and package via `cargo-vita`.
 - It keeps the web-style authoring model separated from the native shell, like Tauri.
-- It avoids a webview entirely by letting Rust own the final draw list, which is friendlier to Vita memory and CPU budgets.
+- It avoids a webview entirely by compiling React-style TSX into a native draw tree, which is friendlier to Vita memory and CPU budgets.
 
 ## Build locally
 
@@ -24,7 +26,7 @@ Install dependencies first:
 ./scripts/install-deps.sh --host-only
 ```
 
-The repo pins the Rust toolchain through `rust-toolchain.toml`, so `cargo` commands in this directory will use nightly automatically. Then run the app:
+The repo pins the Rust toolchain through `rust-toolchain.toml`, and Cargo builds also compile the frontend TSX into native IR through `frontend/compile.mjs`. Then run the app:
 
 ```bash
 cargo run
@@ -39,6 +41,15 @@ This host build prints frame summaries and exercises the IPC bridge on frame 2.
 3. The repo pins `nightly` through `rust-toolchain.toml`, so you can build directly with `cargo vita build vpk -- --release` or `cargo vita-vpk`.
 
 The generated `.vpk` will land under the target directory for the Vita build profile.
+
+## React Authoring Model
+
+`static/frontend/app.tsx` is authored with a small React-compatible subset and compiled at build time into the native node tree used by the Rust runtime.
+
+- Supported host components are `View`, `Text`, and `Button` from `static/frontend/vitauri-runtime.js`.
+- `invoke(command, payload)` from `static/frontend/vitauri-runtime.js` creates Tauri-style command descriptors for button actions.
+- Function components are supported during build-time evaluation.
+- This is not a DOM or WebKit runtime on Vita; the TSX is lowered into a native UI IR before packaging.
 
 ## Upload to Vita
 

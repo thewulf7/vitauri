@@ -1,4 +1,5 @@
 use crate::render::{Color, FontSize};
+use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Asset {
@@ -103,79 +104,109 @@ impl DemoFrontend {
                     bytes: include_bytes!("../static/frontend/vitauri-runtime.js"),
                 },
             ],
-            root: demo_tree(),
+            root: generated_tree(),
         }
     }
 }
 
-fn demo_tree() -> Node {
-    let chrome = Style {
-        background: Color::rgb(0.09, 0.12, 0.17),
-        foreground: Color::rgb(0.95, 0.97, 0.98),
-        padding: 24.0,
-        min_height: 544.0,
-        font_size: FontSize::Body,
-    };
-    let hero = Style {
-        background: Color::rgb(0.16, 0.22, 0.30),
-        foreground: Color::rgb(0.97, 0.98, 0.99),
-        padding: 20.0,
-        min_height: 140.0,
-        font_size: FontSize::Title,
-    };
-    let panel = Style::panel(Color::rgb(0.13, 0.18, 0.24));
-    let accent = Style {
-        background: Color::rgb(0.83, 0.34, 0.19),
-        foreground: Color::rgb(1.0, 0.97, 0.94),
-        padding: 18.0,
-        min_height: 84.0,
-        font_size: FontSize::Body,
+fn generated_tree() -> Node {
+    let generated: GeneratedNode = serde_json::from_str(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/frontend-ir.json"
+    )))
+    .expect("generated frontend IR must be valid JSON");
+
+    generated.into_node()
+}
+
+#[derive(Deserialize)]
+struct GeneratedNode {
+    #[serde(rename = "type")]
+    node_type: String,
+    #[serde(default)]
+    style: GeneratedStyle,
+    #[serde(default)]
+    children: Vec<GeneratedNode>,
+    value: Option<String>,
+    label: Option<String>,
+    command: Option<String>,
+    payload: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct GeneratedStyle {
+    background: Option<String>,
+    foreground: Option<String>,
+    padding: Option<f32>,
+    #[serde(rename = "minHeight")]
+    min_height: Option<f32>,
+    #[serde(rename = "fontSize")]
+    font_size: Option<String>,
+}
+
+impl GeneratedNode {
+    fn into_node(self) -> Node {
+        let style = self.style.into_style();
+
+        match self.node_type.as_str() {
+            "view" => Node::view(style, self.children.into_iter().map(Self::into_node).collect()),
+            "text" => {
+                let value = leak_string(self.value.expect("text nodes require a value"));
+                Node::text(value, style)
+            }
+            "button" => Node::button(
+                leak_string(self.label.expect("button nodes require a label")),
+                leak_string(self.command.expect("button nodes require a command")),
+                leak_string(self.payload.unwrap_or_else(|| "{}".to_string())),
+                style,
+            ),
+            other => panic!("unsupported generated node type: {other}"),
+        }
+    }
+}
+
+impl GeneratedStyle {
+    fn into_style(self) -> Style {
+        Style {
+            background: self
+                .background
+                .as_deref()
+                .map(parse_hex_color)
+                .unwrap_or_else(|| Color::rgb(0.0, 0.0, 0.0)),
+            foreground: self
+                .foreground
+                .as_deref()
+                .map(parse_hex_color)
+                .unwrap_or_else(|| Color::rgb(0.94, 0.95, 0.97)),
+            padding: self.padding.unwrap_or(0.0),
+            min_height: self.min_height.unwrap_or(0.0),
+            font_size: parse_font_size(self.font_size.as_deref()),
+        }
+    }
+}
+
+fn parse_hex_color(value: &str) -> Color {
+    let normalized = value.trim().trim_start_matches('#');
+    assert!(normalized.len() == 6, "expected #RRGGBB color, got {value}");
+
+    let channel = |range: std::ops::Range<usize>| -> f32 {
+        let component = u8::from_str_radix(&normalized[range], 16)
+            .unwrap_or_else(|_| panic!("invalid hex color component in {value}"));
+        f32::from(component) / 255.0
     };
 
-    Node::view(
-        chrome,
-        vec![
-            Node::view(
-                hero,
-                vec![
-                    Node::text("Vitauri", hero),
-                    Node::text(
-                        "A tiny Tauri-style shell for PS Vita React-like canvas apps.",
-                        Style {
-                            font_size: FontSize::Body,
-                            min_height: 52.0,
-                            ..hero
-                        },
-                    ),
-                ],
-            ),
-            Node::view(
-                panel,
-                vec![
-                    Node::text("Frontend bundle", panel),
-                    Node::text(
-                        "Embedded TS assets are treated like a Tauri frontend payload, but rendered by Rust through an immediate-mode draw list.",
-                        Style {
-                            min_height: 96.0,
-                            ..panel
-                        },
-                    ),
-                ],
-            ),
-            Node::view(
-                panel,
-                vec![
-                    Node::text("60 FPS loop", panel),
-                    Node::text(
-                        "The host fallback simulates a Vita frame pump at 16.67 ms. The Vita target can swap in a real renderer and controller polling backend.",
-                        Style {
-                            min_height: 96.0,
-                            ..panel
-                        },
-                    ),
-                ],
-            ),
-            Node::button("Run IPC ping", "system:ping", "{}", accent),
-        ],
-    )
+    Color::rgb(channel(0..2), channel(2..4), channel(4..6))
+}
+
+fn parse_font_size(value: Option<&str>) -> FontSize {
+    match value.unwrap_or("body") {
+        "caption" => FontSize::Caption,
+        "body" => FontSize::Body,
+        "title" => FontSize::Title,
+        other => panic!("unsupported generated font size: {other}"),
+    }
+}
+
+fn leak_string(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
 }

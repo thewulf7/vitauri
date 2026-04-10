@@ -1,7 +1,9 @@
+use std::env;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::frontend::FrontendBundle;
+use crate::frontend::{Node, NodeKind};
 use crate::platform::{HostPlatform, Platform};
 use crate::render::{LayoutBox, compose_draw_list};
 
@@ -60,8 +62,16 @@ impl App {
 
         let mut platform = HostPlatform::new();
         let (width, height) = platform.viewport();
+        let frame_limit = default_frame_limit();
+        let mut rendered_frames = 0_u64;
 
-        for _ in 0..3 {
+        loop {
+            if let Some(limit) = frame_limit
+                && rendered_frames >= limit
+            {
+                break;
+            }
+
             let input = platform.next_frame();
             let draw_list = compose_draw_list(
                 &self.frontend.root,
@@ -75,12 +85,52 @@ impl App {
             platform.present(draw_list.commands());
 
             if input.cross_pressed {
-                for (name, handler) in &self.commands {
-                    println!("ipc {name} -> {}", handler("{}"));
+                if let Some(action) = first_button_action(&self.frontend.root) {
+                    if let Some(handler) = self.commands.get(action.command) {
+                        println!("ipc {} -> {}", action.command, handler(action.payload));
+                    } else {
+                        println!("ipc {} -> missing handler", action.command);
+                    }
                 }
             }
+
+            rendered_frames += 1;
         }
 
         Ok(())
+    }
+}
+
+struct ButtonAction<'a> {
+    command: &'a str,
+    payload: &'a str,
+}
+
+fn first_button_action(node: &Node) -> Option<ButtonAction<'_>> {
+    match &node.kind {
+        NodeKind::Button {
+            command,
+            payload,
+            ..
+        } => Some(ButtonAction { command, payload }),
+        NodeKind::View => node.children.iter().find_map(first_button_action),
+        NodeKind::Text(_) => None,
+    }
+}
+
+fn default_frame_limit() -> Option<u64> {
+    if let Some(raw_value) = env::var_os("VITAURI_FRAME_LIMIT") {
+        let parsed = raw_value
+            .to_string_lossy()
+            .parse::<u64>()
+            .unwrap_or_default();
+
+        return if parsed == 0 { None } else { Some(parsed) };
+    }
+
+    if cfg!(target_os = "vita") {
+        None
+    } else {
+        Some(3)
     }
 }

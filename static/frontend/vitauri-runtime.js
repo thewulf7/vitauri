@@ -1,11 +1,29 @@
-export function View(style, ...children) {
-  return { type: "view", style, children };
+function createHostElement(type, props) {
+	return {
+		$$typeof: Symbol.for("react.element"),
+		type,
+		key: null,
+		ref: null,
+		props,
+	};
 }
 
-export function Text(value) {
-  return { type: "text", value };
+export function View(props) {
+	return createHostElement("View", props);
 }
 
-export function Button(label, command, payload) {
-  return { type: "button", label, command, payload };
+export function Text(props) {
+	return createHostElement("Text", props);
+}
+
+export function Button(props) {
+	return createHostElement("Button", props);
+}
+
+export function invoke(command, payload = {}) {
+	return {
+		__vitauriAction: "invoke",
+		command,
+		payload,
+	};
 }
