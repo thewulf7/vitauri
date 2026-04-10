@@ -64,6 +64,7 @@ impl App {
         let (width, height) = platform.viewport();
         let frame_limit = default_frame_limit();
         let mut rendered_frames = 0_u64;
+        let mut focused_button = button_count(&self.frontend.root).checked_sub(1).map(|_| 0_usize);
 
         loop {
             if let Some(limit) = frame_limit
@@ -73,6 +74,7 @@ impl App {
             }
 
             let input = platform.next_frame();
+            focused_button = move_focus(focused_button, button_count(&self.frontend.root), input);
             let draw_list = compose_draw_list(
                 &self.frontend.root,
                 LayoutBox {
@@ -81,11 +83,12 @@ impl App {
                     width,
                     height,
                 },
+                focused_button,
             );
             platform.present(draw_list.commands());
 
             if input.cross_pressed {
-                if let Some(action) = first_button_action(&self.frontend.root) {
+                if let Some(action) = button_action(&self.frontend.root, focused_button.unwrap_or(0)) {
                     if let Some(handler) = self.commands.get(action.command) {
                         println!("ipc {} -> {}", action.command, handler(action.payload));
                     } else {
@@ -106,15 +109,55 @@ struct ButtonAction<'a> {
     payload: &'a str,
 }
 
-fn first_button_action(node: &Node) -> Option<ButtonAction<'_>> {
+fn button_action(node: &Node, index: usize) -> Option<ButtonAction<'_>> {
+    let mut current_index = 0_usize;
+    button_action_at(node, index, &mut current_index)
+}
+
+fn button_action_at<'a>(
+    node: &'a Node,
+    target_index: usize,
+    current_index: &mut usize,
+) -> Option<ButtonAction<'a>> {
     match &node.kind {
         NodeKind::Button {
             command,
             payload,
             ..
-        } => Some(ButtonAction { command, payload }),
-        NodeKind::View => node.children.iter().find_map(first_button_action),
+        } => {
+            let matched = *current_index == target_index;
+            *current_index += 1;
+            matched.then_some(ButtonAction { command, payload })
+        }
+        NodeKind::View => node
+            .children
+            .iter()
+            .find_map(|child| button_action_at(child, target_index, current_index)),
         NodeKind::Text(_) => None,
+    }
+}
+
+fn button_count(node: &Node) -> usize {
+    match &node.kind {
+        NodeKind::Button { .. } => 1,
+        NodeKind::View => node.children.iter().map(button_count).sum(),
+        NodeKind::Text(_) => 0,
+    }
+}
+
+fn move_focus(current: Option<usize>, button_count: usize, input: crate::platform::InputState) -> Option<usize> {
+    if button_count == 0 {
+        return None;
+    }
+
+    let current = current.unwrap_or(0).min(button_count - 1);
+
+    if input.down_pressed {
+        Some((current + 1) % button_count)
+    } else if input.up_pressed {
+        Some((current + button_count - 1) % button_count)
+    } else {
+        Some(current)
     }
 }
 

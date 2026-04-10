@@ -49,7 +49,9 @@ The generated `.vpk` will land under the target directory for the Vita build pro
 - Supported host components are `View`, `Text`, and `Button` from `static/frontend/vitauri-runtime.js`.
 - `invoke(command, payload)` from `static/frontend/vitauri-runtime.js` creates Tauri-style command descriptors for button actions.
 - Function components are supported during build-time evaluation.
+- The runtime currently supports sequential button focus with up/down navigation and `cross` activation.
 - This is not a DOM or WebKit runtime on Vita; the TSX is lowered into a native UI IR before packaging.
+- TypeScript editor support for the TSX layer is configured from the repo-root `tsconfig.json`, so editor-only config is not packaged into the VPK.
 
 ## Upload to Vita
 

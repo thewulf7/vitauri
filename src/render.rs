@@ -92,14 +92,21 @@ pub trait Canvas {
     fn render(&mut self, commands: &[DrawCommand]);
 }
 
-pub fn compose_draw_list(root: &Node, viewport: LayoutBox) -> DrawList {
+pub fn compose_draw_list(root: &Node, viewport: LayoutBox, focused_button: Option<usize>) -> DrawList {
     let mut draw_list = DrawList::default();
     draw_list.clear(Color::rgb(0.05, 0.06, 0.08));
-    let _ = layout_node(root, viewport, &mut draw_list);
+    let mut button_index = 0_usize;
+    let _ = layout_node(root, viewport, &mut draw_list, focused_button, &mut button_index);
     draw_list
 }
 
-fn layout_node(node: &Node, bounds: LayoutBox, draw_list: &mut DrawList) -> f32 {
+fn layout_node(
+    node: &Node,
+    bounds: LayoutBox,
+    draw_list: &mut DrawList,
+    focused_button: Option<usize>,
+    button_index: &mut usize,
+) -> f32 {
     draw_list.fill_rect(bounds, node.style.background);
 
     match &node.kind {
@@ -119,7 +126,13 @@ fn layout_node(node: &Node, bounds: LayoutBox, draw_list: &mut DrawList) -> f32 
                     width: child_width,
                     height: child_height,
                 };
-                let consumed = layout_node(child, child_bounds, draw_list);
+                let consumed = layout_node(
+                    child,
+                    child_bounds,
+                    draw_list,
+                    focused_button,
+                    button_index,
+                );
                 cursor_y += consumed + 12.0;
             }
 
@@ -142,17 +155,43 @@ fn layout_node(node: &Node, bounds: LayoutBox, draw_list: &mut DrawList) -> f32 
             command,
             payload,
         } => {
-            let line = format!("{label}  [{command} {payload}]");
+            let current_index = *button_index;
+            *button_index += 1;
+
+            let is_focused = focused_button == Some(current_index);
+            if is_focused {
+                draw_list.fill_rect(bounds, blend(node.style.background, Color::rgb(0.83, 0.34, 0.19), 0.45));
+            }
+
+            let line = if is_focused {
+                format!("> {label}  [{command} {payload}]")
+            } else {
+                format!("  {label}  [{command} {payload}]")
+            };
             draw_list.text(
                 (
                     bounds.x + node.style.padding,
                     bounds.y + node.style.padding + node.style.font_size.pixels(),
                 ),
                 line,
-                node.style.foreground,
+                if is_focused {
+                    Color::rgb(1.0, 0.97, 0.94)
+                } else {
+                    node.style.foreground
+                },
                 node.style.font_size,
             );
             bounds.height
         }
+    }
+}
+
+fn blend(base: Color, overlay: Color, overlay_alpha: f32) -> Color {
+    let keep = 1.0 - overlay_alpha;
+    Color {
+        r: (base.r * keep) + (overlay.r * overlay_alpha),
+        g: (base.g * keep) + (overlay.g * overlay_alpha),
+        b: (base.b * keep) + (overlay.b * overlay_alpha),
+        a: 1.0,
     }
 }

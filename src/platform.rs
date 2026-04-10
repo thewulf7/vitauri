@@ -7,6 +7,8 @@ use crate::render::{Canvas, DrawCommand};
 pub struct InputState {
     pub cross_pressed: bool,
     pub circle_pressed: bool,
+    pub up_pressed: bool,
+    pub down_pressed: bool,
     pub touch_active: bool,
 }
 
@@ -53,7 +55,8 @@ impl Platform for HostPlatform {
         self.frame_index += 1;
 
         InputState {
-            cross_pressed: self.frame_index == 2,
+            down_pressed: self.frame_index == 2,
+            cross_pressed: self.frame_index == 3,
             ..InputState::default()
         }
     }
