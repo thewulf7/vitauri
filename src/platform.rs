@@ -101,9 +101,11 @@ impl Canvas for HostPlatform {
 
 #[cfg(target_os = "vita")]
 pub struct VitaPlatform {
-    framebuffer: *mut u32,
-    framebuffer_uid: i32,
+    framebuffers: [*mut u32; 2],
+    framebuffer_uids: [i32; 2],
     frame: SceDisplayFrameBuf,
+    display_index: usize,
+    draw_index: usize,
     previous_buttons: u32,
 }
 
@@ -118,28 +120,12 @@ impl VitaPlatform {
         unsafe {
             sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 
-            let framebuffer_uid = sceKernelAllocMemBlock(
-                c"vitauri-display".as_ptr(),
-                SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                Self::FRAMEBUFFER_SIZE,
-                std::ptr::null_mut(),
-            );
-
-            assert!(
-                framebuffer_uid >= 0,
-                "failed to allocate Vita framebuffer: {framebuffer_uid}"
-            );
-
-            let mut framebuffer = std::ptr::null_mut();
-            let base_result = sceKernelGetMemBlockBase(framebuffer_uid, &mut framebuffer);
-            assert!(
-                base_result >= 0,
-                "failed to map Vita framebuffer: {base_result}"
-            );
+            let (framebuffer_uid_0, framebuffer_0) = allocate_framebuffer(c"vitauri-display-0".as_ptr());
+            let (framebuffer_uid_1, framebuffer_1) = allocate_framebuffer(c"vitauri-display-1".as_ptr());
 
             let frame = SceDisplayFrameBuf {
                 size: std::mem::size_of::<SceDisplayFrameBuf>(),
-                base: framebuffer,
+                base: framebuffer_0.cast::<std::ffi::c_void>(),
                 pitch: Self::PITCH as u32,
                 pixelformat: SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
                 width: Self::WIDTH as u32,
@@ -153,26 +139,29 @@ impl VitaPlatform {
             );
 
             let mut platform = Self {
-                framebuffer: framebuffer.cast::<u32>(),
-                framebuffer_uid,
+                framebuffers: [framebuffer_0, framebuffer_1],
+                framebuffer_uids: [framebuffer_uid_0, framebuffer_uid_1],
                 frame,
+                display_index: 0,
+                draw_index: 1,
                 previous_buttons: 0,
             };
-            platform.clear(0xFF141018);
+            platform.clear_buffer(0, 0xFF141018);
+            platform.clear_buffer(1, 0xFF141018);
             platform
         }
     }
 
-    fn clear(&mut self, color: u32) {
-        for pixel in self.framebuffer_slice_mut().iter_mut() {
+    fn clear_buffer(&mut self, index: usize, color: u32) {
+        for pixel in self.framebuffer_slice_mut(index).iter_mut() {
             *pixel = color;
         }
     }
 
-    fn framebuffer_slice_mut(&mut self) -> &mut [u32] {
+    fn framebuffer_slice_mut(&mut self, index: usize) -> &mut [u32] {
         unsafe {
             std::slice::from_raw_parts_mut(
-                self.framebuffer,
+                self.framebuffers[index],
                 Self::PITCH * Self::HEIGHT,
             )
         }
@@ -188,7 +177,7 @@ impl VitaPlatform {
             return;
         }
 
-        let framebuffer = self.framebuffer_slice_mut();
+        let framebuffer = self.framebuffer_slice_mut(self.draw_index);
         for y in min_y..max_y {
             let row_start = y * Self::PITCH;
             for x in min_x..max_x {
@@ -270,7 +259,7 @@ impl Platform for VitaPlatform {
     fn present(&mut self, commands: &[DrawCommand]) {
         for command in commands {
             match command {
-                DrawCommand::Clear(color) => self.clear(rgba_to_abgr(*color)),
+                DrawCommand::Clear(color) => self.clear_buffer(self.draw_index, rgba_to_abgr(*color)),
                 DrawCommand::FillRect { rect, color } => self.draw_rect(*rect, rgba_to_abgr(*color)),
                 DrawCommand::Text {
                     origin,
@@ -282,8 +271,13 @@ impl Platform for VitaPlatform {
         }
 
         unsafe {
+            self.frame.base = self.framebuffers[self.draw_index].cast::<std::ffi::c_void>();
+            sceDisplayWaitVblankStart();
             sceDisplaySetFrameBuf(&self.frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
         }
+
+        self.display_index = self.draw_index;
+        self.draw_index = (self.display_index + 1) % 2;
     }
 }
 
@@ -291,9 +285,37 @@ impl Platform for VitaPlatform {
 impl Drop for VitaPlatform {
     fn drop(&mut self) {
         unsafe {
-            let _ = sceKernelFreeMemBlock(self.framebuffer_uid);
+            for uid in self.framebuffer_uids {
+                let _ = sceKernelFreeMemBlock(uid);
+            }
         }
     }
+}
+
+#[cfg(target_os = "vita")]
+unsafe fn allocate_framebuffer(name: *const std::ffi::c_char) -> (i32, *mut u32) {
+    let framebuffer_uid = unsafe {
+        sceKernelAllocMemBlock(
+            name,
+            SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+            VitaPlatform::FRAMEBUFFER_SIZE,
+            std::ptr::null_mut(),
+        )
+    };
+
+    assert!(
+        framebuffer_uid >= 0,
+        "failed to allocate Vita framebuffer: {framebuffer_uid}"
+    );
+
+    let mut framebuffer = std::ptr::null_mut();
+    let base_result = unsafe { sceKernelGetMemBlockBase(framebuffer_uid, &mut framebuffer) };
+    assert!(
+        base_result >= 0,
+        "failed to map Vita framebuffer: {base_result}"
+    );
+
+    (framebuffer_uid, framebuffer.cast::<u32>())
 }
 
 #[cfg(target_os = "vita")]
